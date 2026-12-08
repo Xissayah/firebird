@@ -50,18 +50,35 @@ jobs:
                 sed 's/%/%25/g; s/^/::error title=OpenBSD diagnostic::/'
             fi
             if [ "$step" = common-tests ] &&
-               grep -Fq 'Abort trap' .openbsd-check/common-tests.log &&
-               sudo pkg_add -I gdb; then
+               grep -Eq 'Abort trap|Segmentation fault' .openbsd-check/common-tests.log; then
               export FIREBIRD="$PWD/gen/Release/firebird"
               export FIREBIRD_LOCK="$PWD/.openbsd-check/locks"
               export FIREBIRD_TMP="$PWD/.openbsd-check/tmp" TMPDIR="$PWD/.openbsd-check/tmp"
               export LD_LIBRARY_PATH="$FIREBIRD/lib:/usr/local/lib"
               export ISC_USER=SYSDBA
-              /usr/local/bin/egdb -nx -batch -ex 'set pagination off' \
-                -ex 'handle SIGABRT stop print nopass' -ex run -ex 'bt 30' \
-                --args "$FIREBIRD/tests/common_test" --log_level=all >"$log" 2>&1 || :
-              cat "$log"
-              grep -m 12 -E '^#[0-9]+' "$log" | sed 's/%/%25/g; s/^/::notice title=OpenBSD backtrace::/'
+              test_binary="$FIREBIRD/tests/common_test"
+              if sudo pkg_add -I gdb; then
+                /usr/local/bin/egdb -nx -batch -ex 'set pagination off' \
+                  -ex 'handle SIGABRT SIGSEGV stop print nopass' -ex run -ex 'bt 30' \
+                  --args "$test_binary" --log_level=all >"$log" 2>&1 || :
+                cat "$log"
+                if grep -q '^#0 ' "$log"; then
+                  grep -m 12 -E '^#[0-9]+' "$log" | sed 's/%/%25/g; s/^/::notice title=OpenBSD backtrace::/'
+                else
+                  tail -n 4 "$log" | sed 's/%/%25/g; s/^/::notice title=OpenBSD debugger::/'
+                fi
+              fi
+              if mv "$test_binary" .openbsd-check/common_test.original &&
+                 gmake -C gen TARGET=Release LINK_EMPTY_SYMBOLS= "$test_binary"; then
+                if "$test_binary" --log_level=all >"$log" 2>&1; then
+                  echo '::notice title=OpenBSD link test::common_test passed without the executable version script.'
+                else
+                  echo '::notice title=OpenBSD link test::common_test still failed without the executable version script.'
+                fi
+                tail -n 30 "$log"
+              else
+                echo '::notice title=OpenBSD link test::Could not relink common_test.'
+              fi
             fi
             exit "$status"
           }
